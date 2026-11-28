@@ -277,6 +277,11 @@ const clone=o=>JSON.parse(JSON.stringify(o||{}));
 const habits=()=>(S.settings&&Array.isArray(S.settings.habits)&&S.settings.habits.length)?S.settings.habits:DEF_H;
 const settings=()=>({...(S.settings||{}),habits:habits(),budget:(S.settings&&S.settings.budget)||0,routine:(S.settings&&S.settings.routine)||DEF_R});
 const saveSettings=p=>{S.settings={...settings(),...p};write('config/settings',S.settings)};
+const DEF_INV={cash:null,value:null,other:null,plans:[{id:'sp',name:'iShares Core S&P 500 (Acc)',isin:'IE00B5BMR087',amount:100,day:2,start:'2026-12-02'}]};
+const inv=()=>{const i={...DEF_INV,...((S.settings||{}).inv||{})};i.plans=clone(i.plans&&i.plans.length?i.plans:DEF_INV.plans);return i};
+const dayIn=(y,m,dd)=>new Date(y,m,Math.min(dd,new Date(y,m+1,0).getDate()));
+function planRuns(p){let d=parse(p.start),n=0;while(d<=today()&&n<600){n++;d=dayIn(d.getFullYear(),d.getMonth()+1,p.day)}return n}
+function nextRun(p){let d=parse(p.start),n=0;while(d<today()&&n<600){n++;d=dayIn(d.getFullYear(),d.getMonth()+1,p.day)}return key(d)}
 const day=k=>S.days[k]||{};
 const isDone=(id,k)=>!!(day(k).done||{})[id];
 const W=mk=>{const w=clone(S.weeks[mk]);w.days=w.days||{};for(let i=0;i<7;i++)w.days['d'+i]=w.days['d'+i]||[];w.prio=w.prio||[];w.refl=w.refl||{};return w};
@@ -385,6 +390,23 @@ function vTreinos(){
 </div>`}
 
 /* ---------- FINANÇAS ---------- */
+function vPoupanca(){
+  const i=inv(),p=i.plans[0],runs=planRuns(p),invested=runs*(+p.amount||0)+(+i.other||0),cash=i.cash,val=i.value;
+  const base=val!=null?val:invested,tot=(cash||0)+base,gain=val!=null&&invested?val-invested:null,nx=nextRun(p);
+  return `<div class="blk"><h2>Poupança e investimentos</h2>
+   <div class="bal"><span class="muted">Total poupado</span><div class="big">${eur.format(tot)}</div></div>
+   <div class="two"><div><small>Reserva</small><b>${cash!=null?eur.format(cash):'—'}</b></div><div><small>Investido no ETF</small><b class="in">${eur.format(invested)}</b></div></div>
+   ${gain!=null?`<div class="ins"><p>Valor atual do ETF: <b>${eur.format(val)}</b> (<span class="${gain<0?'ou':'in'}">${gain<0?'−':'+'}${eur.format(Math.abs(gain))} · ${gain<0?'':'+'}${g1(gain/invested*100)}%</span>)</p></div>`:''}
+   <div class="li"><div>${esc(p.name)}<small>${eur.format(+p.amount||0)} por mês · dia ${esc(p.day)} · próxima compra ${esc(short(nx))} (${until(nx)})</small></div><b>${runs} ${runs===1?'compra':'compras'}</b></div>
+   ${cash==null?'<p class="muted">Escreve quanto tens de reserva em "Atualizar valores".</p>':''}
+   <details style="margin-top:12px"><summary>Atualizar valores</summary>
+    <label class="l" for="pvc">Reserva — dinheiro poupado fora do ETF (€)</label><input id="pvc" inputmode="decimal" data-f="inv" data-k="cash" value="${cash??''}" placeholder="Ex.: 300">
+    <label class="l" for="pvv">Valor atual do ETF na Trade Republic (€, opcional)</label><input id="pvv" inputmode="decimal" data-f="inv" data-k="value" value="${val??''}" placeholder="Vê na app e escreve aqui">
+    <label class="l" for="pvo">Compras avulsas, fora do plano (€ no total)</label><input id="pvo" inputmode="decimal" data-f="inv" data-k="other" value="${i.other??''}" placeholder="0">
+    <div class="grid3"><div><label class="l" for="pva">Plano (€/mês)</label><input id="pva" inputmode="decimal" data-f="inv" data-k="amount" value="${esc(p.amount)}"></div>
+    <div><label class="l" for="pvd">Dia</label><input id="pvd" inputmode="numeric" data-f="inv" data-k="day" value="${esc(p.day)}"></div>
+    <div><label class="l" for="pvs">1.ª compra</label><input id="pvs" type="date" data-f="inv" data-k="start" value="${esc(p.start)}"></div></div>
+   </details></div>`}
 function vFinancas(){
   const m=S.month,ym=m.getFullYear()+'-'+pad(m.getMonth()+1),st=settings();
   const list=monthTx(ym).sort((a,b)=>(b[1].date+b[0]).localeCompare(a[1].date+a[0]));
@@ -405,6 +427,7 @@ function vFinancas(){
   <div class="blk bal"><span class="muted">Saldo do mês</span><div class="big ${bal<0?'ou':''}">${eur.format(bal)}</div>
    <div class="two"><div><small>Recebido</small><b class="in">${eur.format(inc)}</b></div><div><small>Gasto</small><b class="ou">${eur.format(out)}</b></div></div>
    <div class="ins">${ins.map(x=>'<p>'+x+'</p>').join('')}</div></div>
+  ${vPoupanca()}
   <div class="blk card"><h2>Registar</h2>
    <div class="seg"><button class="chip ${S.type==='out'?'on':''} o" data-act="ftype" data-v="out">Gastei</button><button class="chip ${S.type==='in'?'on':''} i" data-act="ftype" data-v="in">Recebi</button></div>
    <input class="amt" inputmode="decimal" data-draft="famt" value="${dv('famt')}" placeholder="0,00 €" aria-label="Valor em euros">
@@ -665,6 +688,12 @@ app.addEventListener('change',e=>{const el=e.target,f=el.dataset.f,v=el.value;if
   else if(f==='routine'){const r=[...settings().routine];r[+el.dataset.i]=v.trim();saveSettings({routine:r})}
   else if(f==='quote')saveSettings({quote:v.trim()});
   else if(f==='budget'){const b=num(v);saveSettings({budget:b>0?Math.round(b*100)/100:0})}
+  else if(f==='inv'){const i=inv(),k=el.dataset.k,p=i.plans[0];
+    if(k==='amount'){const a=num(v);if(a>0)p.amount=Math.round(a*100)/100}
+    else if(k==='day'){const d=Math.round(num(v));if(d>=1&&d<=31)p.day=d}
+    else if(k==='start'){if(v)p.start=v}
+    else{const a=num(v);i[k]=a==null?null:Math.round(a*100)/100}
+    saveSettings({inv:i});setTimeout(()=>{if(!editing())render(1);else pending=true},0)}
   else if(f==='rnote'){const r=clone(S.reads[el.dataset.id]);r.notes=v;put('reads',el.dataset.id,r)}
   else if(f==='io'){const x=clone(S.ideas[el.dataset.i]);x[el.dataset.k]=v;S.open=el.dataset.i;put('ideas',el.dataset.i,x);if(el.type==='date')setTimeout(()=>{if(!editing())render(1);else pending=true},0)}
   else if(f==='po'){const x=clone(S.posts[el.dataset.i]);x[el.dataset.k]=v;S.open=el.dataset.i;put('posts',el.dataset.i,x);if(el.type==='date'||el.tagName==='SELECT')setTimeout(()=>{if(!editing())render(1);else pending=true},0)}
