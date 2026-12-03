@@ -238,8 +238,9 @@ const SY={m:{ts:{},dirty:{},since:0,ses:null,last:0},busy:false,t:null,
   setv(path,v){if(path==='config/settings'){S.settings=v;return}const[c,id]=path.split('/');if(!S[c])return;if(v==null)delete S[c][id];else S[c][id]=v},
   async api(method,url,body,auth=true,extra={}){const h={apikey:SB_KEY,'Content-Type':'application/json',...extra};
     if(auth){await this.fresh();h.Authorization='Bearer '+this.m.ses.access_token}
-    let r=await fetch(SB_URL+url,{method,headers:h,body:body?JSON.stringify(body):undefined});
-    if(auth&&r.status===401&&this.m.ses){this.m.ses.expires_at=0;await this.fresh();h.Authorization='Bearer '+this.m.ses.access_token;r=await fetch(SB_URL+url,{method,headers:h,body:body?JSON.stringify(body):undefined})}
+    const go=()=>{const ac=new AbortController(),tm=setTimeout(()=>ac.abort(),15000);return fetch(SB_URL+url,{method,headers:h,body:body?JSON.stringify(body):undefined,signal:ac.signal,cache:'no-store'}).finally(()=>clearTimeout(tm))};
+    let r=await go();
+    if(auth&&r.status===401&&this.m.ses){this.m.ses.expires_at=0;await this.fresh();h.Authorization='Bearer '+this.m.ses.access_token;r=await go()}
     const t=await r.text();let j=null;try{j=t?JSON.parse(t):null}catch(e){}
     if(!r.ok)throw new Error((j&&(j.msg||j.error_description||j.message||j.error))||('HTTP '+r.status));return j},
   cred(){try{const c=JSON.parse(localStorage.getItem(MC)||'null');return c&&c.e&&c.p?c:null}catch(e){return null}},
@@ -258,7 +259,8 @@ const SY={m:{ts:{},dirty:{},since:0,ses:null,last:0},busy:false,t:null,
     try{localStorage.setItem(MC,JSON.stringify({e:email,p:pw}))}catch(e){}
     this.m.err='';this.m.since=0;await this.pull(true);await this.push();this.m.err='';this.save();return 'ok'},
   logout(){this.m.ses=null;this.m.since=0;this.m.err='';try{localStorage.removeItem(MC)}catch(e){}this.save()},
-  async pull(first){const rows=await this.api('GET','/rest/v1/docs?select=path,data,updated_at&updated_at=gt.'+(this.m.since||0)+'&order=updated_at.asc');
+  async pull(first){/* puxa sempre tudo: a data de cada registo é a do aparelho que o alterou, por isso um filtro por data perdia alterações que chegavam atrasadas */
+    const rows=await this.api('GET','/rest/v1/docs?select=path,data,updated_at&order=updated_at.asc');
     const seen=new Set();let ch=0;(rows||[]).forEach(r=>{seen.add(r.path);if(!this.m.ts[r.path]||r.updated_at>this.m.ts[r.path]){if(this.m.dirty[r.path]&&this.m.dirty[r.path]>r.updated_at)return;this.setv(r.path,r.data);this.m.ts[r.path]=r.updated_at;delete this.m.dirty[r.path];ch++}
       this.m.since=Math.max(this.m.since,r.updated_at)});
     if(first){const n=Date.now();const all=['config/settings'];COLS.forEach(c=>Object.keys(S[c]).forEach(id=>all.push(c+'/'+id)));all.forEach(p=>{if(!seen.has(p)&&this.get(p)!=null){this.m.ts[p]=n;this.m.dirty[p]=n}})}
@@ -267,10 +269,10 @@ const SY={m:{ts:{},dirty:{},since:0,ses:null,last:0},busy:false,t:null,
     for(let i=0;i<ps.length;i+=50){const b=ps.slice(i,i+50).map(p=>({path:p,data:this.get(p),updated_at:this.m.dirty[p]}));
       await this.api('POST','/rest/v1/docs?on_conflict=user_id,path',b,true,{Prefer:'resolution=merge-duplicates,return=minimal'});
       b.forEach(r=>{if(this.m.dirty[r.path]===r.updated_at)delete this.m.dirty[r.path]})}this.save()},
-  async run(){if(!this.on()||this.busy||!navigator.onLine)return;this.busy=true;try{await this.push();await this.pull();this.m.last=Date.now();this.m.err='';this.save()}
+  async run(){if(this.busy&&Date.now()-this.busy>40000)this.busy=false;if(!this.on()||this.busy||!navigator.onLine)return;this.busy=Date.now();try{await this.push();await this.pull();this.m.last=Date.now();this.m.err='';this.save()}
     catch(e){this.m.err=String(e.message||e);this.save();if(/refresh|JWT|invalid/i.test(this.m.err)&&/token/i.test(this.m.err)){}}finally{this.busy=false}}};
 SY.load();
-addEventListener('pagehide',saveLocal);document.addEventListener('visibilitychange',()=>{if(document.hidden)saveLocal()});
+addEventListener('pagehide',saveLocal);document.addEventListener('visibilitychange',()=>{if(document.hidden){saveLocal();if(Object.keys(SY.m.dirty).length){clearTimeout(SY.t);SY.run()}}});
 const put=(c,id,o)=>{S[c][id]=o;write(c+'/'+id,o)};
 const del=(c,id)=>{delete S[c][id];write(c+'/'+id,null)};
 const clone=o=>JSON.parse(JSON.stringify(o||{}));
