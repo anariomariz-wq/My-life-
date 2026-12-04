@@ -227,6 +227,21 @@ const LS='mylife-v2';
 function loadLocal(){try{const j=JSON.parse(localStorage.getItem(LS)||'{}');S.settings=j.settings||null;COLS.forEach(c=>S[c]=j[c]||{})}catch(e){}}
 function saveLocal(){try{const o={settings:S.settings};COLS.forEach(c=>o[c]=S[c]);localStorage.setItem(LS,JSON.stringify(o))}catch(e){}}
 let sT;function write(path){clearTimeout(sT);sT=setTimeout(saveLocal,150);if(path)SY.mark(path)}
+/* ---------- juntar versões (sync) ---------- */
+const jcp=v=>v===undefined?undefined:JSON.parse(JSON.stringify(v));
+const jcan=v=>v===undefined?'~':v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(jcan).join(',')+']':'{'+Object.keys(v).filter(k=>v[k]!==undefined).sort().map(k=>JSON.stringify(k)+':'+jcan(v[k])).join(',')+'}';
+const jeq=(a,b)=>jcan(a)===jcan(b);
+const jobj=v=>v&&typeof v==='object'&&!Array.isArray(v);
+const jids=a=>Array.isArray(a)&&a.every(x=>jobj(x)&&x.id!=null);
+function jmerge(b,l,s){/* b = versão comum, l = deste aparelho, s = do servidor */
+  if(jeq(l,s))return l;if(jeq(b,l))return s;if(jeq(b,s))return l;
+  if(l==null||s==null)return l;
+  if(Array.isArray(l)&&Array.isArray(s)&&jids(l)&&jids(s)){const bm=new Map((jids(b)?b:[]).map(x=>[x.id,x])),lm=new Map(l.map(x=>[x.id,x])),sm=new Map(s.map(x=>[x.id,x])),out=[];
+    s.forEach(x=>{if(lm.has(x.id))out.push(jmerge(bm.get(x.id),lm.get(x.id),x));else if(!bm.has(x.id))out.push(x)});
+    l.forEach((x,i)=>{if(sm.has(x.id)||bm.has(x.id))return;const prev=i>0?l[i-1].id:null,at=prev==null?0:out.findIndex(y=>y.id===prev)+1;out.splice(at>0||prev==null?at:out.length,0,x)});
+    return out}
+  if(jobj(l)&&jobj(s)){const o={},bb=jobj(b)?b:{};new Set([...Object.keys(l),...Object.keys(s)]).forEach(k=>{const v=jmerge(bb[k],l[k],s[k]);if(v!==undefined)o[k]=v});return o}
+  return l}
 /* ---------- SYNC (Supabase) ---------- */
 const SB_URL='https://fcjtzwevpfuobhvtszss.supabase.co',SB_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImZjanR6d2V2cGZ1b2JodnRzenNzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUyNTQ1MTcsImV4cCI6MjExMDgzMDUxN30.UtDV5blrD6iGCZfi2RS8rQT82gRdrVQ-XYKeGY5GjIw',ML='mylife-sync',MC='mylife-cred';
 const SY={m:{ts:{},dirty:{},since:0,ses:null,last:0},busy:false,t:null,
@@ -259,20 +274,29 @@ const SY={m:{ts:{},dirty:{},since:0,ses:null,last:0},busy:false,t:null,
     try{localStorage.setItem(MC,JSON.stringify({e:email,p:pw}))}catch(e){}
     this.m.err='';this.m.since=0;await this.pull(true);await this.push();this.m.err='';this.save();return 'ok'},
   logout(){this.m.ses=null;this.m.since=0;this.m.err='';try{localStorage.removeItem(MC)}catch(e){}this.save()},
-  async pull(first){/* puxa sempre tudo: a data de cada registo é a do aparelho que o alterou, por isso um filtro por data perdia alterações que chegavam atrasadas */
+  b:{},
+  loadB(){try{this.b=JSON.parse(localStorage.getItem(ML+'-b')||'{}')||{}}catch(e){this.b={}}},
+  saveB(){try{localStorage.setItem(ML+'-b',JSON.stringify(this.b))}catch(e){}},
+  async pull(first){/* puxa tudo; se este aparelho tem alterações por enviar e o servidor também mudou, junta as duas versões tarefa a tarefa */
     const rows=await this.api('GET','/rest/v1/docs?select=path,data,updated_at&order=updated_at.asc');
-    const seen=new Set();let ch=0;(rows||[]).forEach(r=>{seen.add(r.path);if(!this.m.ts[r.path]||r.updated_at>this.m.ts[r.path]){if(this.m.dirty[r.path]&&this.m.dirty[r.path]>r.updated_at)return;this.setv(r.path,r.data);this.m.ts[r.path]=r.updated_at;delete this.m.dirty[r.path];ch++}
-      else if(this.m.ts[r.path]>r.updated_at&&!this.m.dirty[r.path]&&this.get(r.path)!=null){/* o servidor tem uma versão mais antiga do que a deste aparelho: volta a enviar */this.m.dirty[r.path]=this.m.ts[r.path]}
+    const seen=new Set();let ch=0;(rows||[]).forEach(r=>{const p=r.path;seen.add(p);const B=this.b[p],lt=this.m.ts[p]||0;
+      if(this.m.dirty[p]){if(!B||r.updated_at>B.t){if(!B||!jeq(B.d,r.data)){this.setv(p,jmerge(B?B.d:undefined,jcp(this.get(p)),r.data));ch++}this.b[p]={d:jcp(r.data),t:r.updated_at}}}
+      else{if(r.updated_at>lt){this.setv(p,r.data);this.m.ts[p]=r.updated_at;ch++}
+        else if(lt>r.updated_at&&this.get(p)!=null)this.m.dirty[p]=lt;/* o servidor ficou com uma versão mais antiga: volta a enviar */
+        this.b[p]={d:jcp(r.data),t:r.updated_at}}
       this.m.since=Math.max(this.m.since,r.updated_at)});
     if(first){const n=Date.now();const all=['config/settings'];COLS.forEach(c=>Object.keys(S[c]).forEach(id=>all.push(c+'/'+id)));all.forEach(p=>{if(!seen.has(p)&&this.get(p)!=null){this.m.ts[p]=n;this.m.dirty[p]=n}})}
-    this.save();if(ch){saveLocal();render()}},
-  async push(){const ps=Object.keys(this.m.dirty);if(!ps.length)return;
-    for(let i=0;i<ps.length;i+=50){const b=ps.slice(i,i+50).map(p=>({path:p,data:this.get(p),updated_at:this.m.dirty[p]}));
-      await this.api('POST','/rest/v1/docs?on_conflict=user_id,path',b,true,{Prefer:'resolution=merge-duplicates,return=minimal'});
-      b.forEach(r=>{if(this.m.dirty[r.path]===r.updated_at)delete this.m.dirty[r.path]})}this.save()},
-  async run(){if(this.busy&&Date.now()-this.busy>40000)this.busy=false;if(!this.on()||this.busy||!navigator.onLine)return;this.busy=Date.now();try{await this.push();await this.pull();this.m.last=Date.now();this.m.err='';this.save()}
+    this.save();this.saveB();if(ch){saveLocal();render()}},
+  async push(){const ps=Object.keys(this.m.dirty);if(!ps.length)return 0;let rej=0;
+    for(let i=0;i<ps.length;i+=50){const it=ps.slice(i,i+50).map(p=>{const B=this.b[p];return{path:p,data:jcp(this.get(p)),updated_at:Math.max(this.m.dirty[p],(B?B.t:0)+1,Date.now()),base:B?B.t:null,_d:this.m.dirty[p]}});
+      /* o servidor só aceita se ninguém tiver mudado este registo desde a última vez que o vimos */
+      const r=new Set((await this.api('POST','/rest/v1/rpc/sync_push',{items:it.map(({_d,...x})=>x)}))||[]);
+      it.forEach(x=>{if(r.has(x.path)){rej++;return}if(this.m.dirty[x.path]===x._d)delete this.m.dirty[x.path];this.m.ts[x.path]=x.updated_at;this.b[x.path]={d:x.data,t:x.updated_at}})}
+    this.save();this.saveB();return rej},
+  async run(){if(this.busy&&Date.now()-this.busy>40000)this.busy=false;if(!this.on()||this.busy||!navigator.onLine)return;this.busy=Date.now();
+    try{await this.pull();for(let k=0;k<4;k++){if(!(await this.push()))break;await this.pull()}this.m.last=Date.now();this.m.err='';this.save()}
     catch(e){this.m.err=String(e.message||e);this.save();if(/refresh|JWT|invalid/i.test(this.m.err)&&/token/i.test(this.m.err)){}}finally{this.busy=false;if(!this.m.err&&Object.keys(this.m.dirty).length){clearTimeout(this.t);this.t=setTimeout(()=>this.run(),2000)}}}};
-SY.load();
+SY.load();SY.loadB();
 addEventListener('pagehide',saveLocal);document.addEventListener('visibilitychange',()=>{if(document.hidden){saveLocal();if(Object.keys(SY.m.dirty).length){clearTimeout(SY.t);SY.run()}}});
 const put=(c,id,o)=>{S[c][id]=o;write(c+'/'+id,o)};
 const del=(c,id)=>{delete S[c][id];write(c+'/'+id,null)};
