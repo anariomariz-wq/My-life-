@@ -262,6 +262,7 @@ const SY={m:{ts:{},dirty:{},since:0,ses:null,last:0},busy:false,t:null,
   async pull(first){/* puxa sempre tudo: a data de cada registo é a do aparelho que o alterou, por isso um filtro por data perdia alterações que chegavam atrasadas */
     const rows=await this.api('GET','/rest/v1/docs?select=path,data,updated_at&order=updated_at.asc');
     const seen=new Set();let ch=0;(rows||[]).forEach(r=>{seen.add(r.path);if(!this.m.ts[r.path]||r.updated_at>this.m.ts[r.path]){if(this.m.dirty[r.path]&&this.m.dirty[r.path]>r.updated_at)return;this.setv(r.path,r.data);this.m.ts[r.path]=r.updated_at;delete this.m.dirty[r.path];ch++}
+      else if(this.m.ts[r.path]>r.updated_at&&!this.m.dirty[r.path]&&this.get(r.path)!=null){/* o servidor tem uma versão mais antiga do que a deste aparelho: volta a enviar */this.m.dirty[r.path]=this.m.ts[r.path]}
       this.m.since=Math.max(this.m.since,r.updated_at)});
     if(first){const n=Date.now();const all=['config/settings'];COLS.forEach(c=>Object.keys(S[c]).forEach(id=>all.push(c+'/'+id)));all.forEach(p=>{if(!seen.has(p)&&this.get(p)!=null){this.m.ts[p]=n;this.m.dirty[p]=n}})}
     this.save();if(ch){saveLocal();render()}},
@@ -270,7 +271,7 @@ const SY={m:{ts:{},dirty:{},since:0,ses:null,last:0},busy:false,t:null,
       await this.api('POST','/rest/v1/docs?on_conflict=user_id,path',b,true,{Prefer:'resolution=merge-duplicates,return=minimal'});
       b.forEach(r=>{if(this.m.dirty[r.path]===r.updated_at)delete this.m.dirty[r.path]})}this.save()},
   async run(){if(this.busy&&Date.now()-this.busy>40000)this.busy=false;if(!this.on()||this.busy||!navigator.onLine)return;this.busy=Date.now();try{await this.push();await this.pull();this.m.last=Date.now();this.m.err='';this.save()}
-    catch(e){this.m.err=String(e.message||e);this.save();if(/refresh|JWT|invalid/i.test(this.m.err)&&/token/i.test(this.m.err)){}}finally{this.busy=false}}};
+    catch(e){this.m.err=String(e.message||e);this.save();if(/refresh|JWT|invalid/i.test(this.m.err)&&/token/i.test(this.m.err)){}}finally{this.busy=false;if(!this.m.err&&Object.keys(this.m.dirty).length){clearTimeout(this.t);this.t=setTimeout(()=>this.run(),2000)}}}};
 SY.load();
 addEventListener('pagehide',saveLocal);document.addEventListener('visibilitychange',()=>{if(document.hidden){saveLocal();if(Object.keys(SY.m.dirty).length){clearTimeout(SY.t);SY.run()}}});
 const put=(c,id,o)=>{S[c][id]=o;write(c+'/'+id,o)};
@@ -798,8 +799,9 @@ function rollover(){const t=today(),tk=key(monday(t)),ti='d'+((t.getDay()+6)%7),
     if(keep.length!==list.length){w.days[di]=keep;if(mk!==tk)ch[mk]=w}}
   if(!n)return;Object.entries(ch).forEach(([mk,w])=>put('weeks',mk,{...w,week:mk}));put('weeks',tk,{...tw,week:tk});
   if(!editing())render(1);toast(n===1?'1 tarefa por fazer passou para hoje':n+' tarefas por fazer passaram para hoje')}
-rollover();SY.run().finally(rollover);setInterval(()=>{if(!document.hidden)SY.run()},20000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)SY.run()});addEventListener('online',()=>SY.run());
-setInterval(()=>{const t=key(today());if(t!==S._t){S._t=t;rollover();if(!editing())render(1)}},60000);S._t=key(today());
+/* com sincronização ligada, só passa tarefas para hoje depois de receber os dados mais recentes */
+if(SY.on())SY.run().finally(rollover);else rollover();setInterval(()=>{if(!document.hidden)SY.run()},8000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)SY.run()});addEventListener('online',()=>SY.run());
+setInterval(()=>{const t=key(today());if(t!==S._t){S._t=t;(SY.on()?SY.run():Promise.resolve()).finally(()=>{rollover();if(!editing())render(1)})}},60000);S._t=key(today());
 }
 </script>
 </body>
